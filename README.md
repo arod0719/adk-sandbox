@@ -1,90 +1,140 @@
-# Personal ADK Gaming Assistant & Skills
+# Personal ADK Gaming Assistant
 
-This repository is a centralized location for storing Agent Development Kit (ADK) agents and skills developed for personal gaming tracking on a Raspberry Pi. It serves as the configuration, code source, and runtime environment for the gaming assistant.
-
-## Architecture
-
-Instead of fragmented standalone agent runtimes, this repository adopts the **ADK Skills Best Practice** architecture: a single host agent process powered by a modular `skills/` directory.
-
-```
-gaming_assistant/
-├── __init__.py
-├── agent.py                 # Single host agent & SkillToolset runner
-└── skills/
-    ├── battlefield-tracker/ # Battlefield series stat tracker (GameTools API, defaults to BF6)
-    │   ├── SKILL.md
-    │   ├── references/
-    │   │   ├── friends.json         # Built-in player and friend handles
-    │   │   └── sample_profile.json  # Reference profile payload
-    │   └── scripts/
-    │       └── fetch_battlefield.py # Multi-game GameTools API client
-    └── rocket-league/       # Rocket League coach & multi-player progression tracker
-        ├── SKILL.md
-        ├── references/
-        │   ├── friends.json        # Built-in player and friend IDs
-        │   ├── rank_tiers.json     # MMR rank thresholds & player percentiles
-        │   └── coaching_rules.md   # Diagnostic ratio benchmarks & guides
-        └── scripts/
-            ├── graph_ranks.py      # Matplotlib MMR & matches progression charts
-            ├── rl_stats.py         # Stats fetcher, comparison & coaching
-            └── rl_news.py          # Official news fetcher & scraper
-```
+A multi-agent **Agent Development Kit (ADK)** gaming assistant for **Rocket League** and **Battlefield 6+**, designed to run seamlessly on a local **Raspberry Pi / homelab** (zero cloud dependencies required) while implementing production AgentOps patterns ready for optional Google Cloud deployment.
 
 ---
 
-## Available Skills
+## Raspberry Pi / Homelab Quickstart
+
+Pulling updates onto your Raspberry Pi keeps the exact same `.env` file, port `9999` web UI, `/api/chat` contract, and `/dev-ui` inline Matplotlib charts:
+
+```bash
+git pull
+pip install -r requirements.txt
+python3 ui/server.py
+```
+
+- **Zero cloud setup required:** By default, sessions persist to local SQLite (`.adk/sessions.db`), long-term memory persists to local SQLite (`.adk/memory.db`), secrets load from your existing `.env` (`/home/raspberrypi4/ADK/.env` or repo root), and logs emit PII-redacted structured JSON to stdout.
+- **Health check:** `GET http://<pi-ip>:9999/healthz`
+- **Web UI:** `http://<pi-ip>:9999/` (custom Gemini-style UI with inline Matplotlib charts via `/dev-ui`)
+- **ADK Dev UI (optional):** `adk web --port 8000`
+
+---
+
+## Multi-Agent & AgentOps Architecture
+
+```
+gaming_assistant/
+├── __init__.py              # Exports ADK `app` and `root_agent`
+├── agent.py                 # Multi-agent topology, ADK App, plugins, compaction & cache
+├── config.py                # Centralized settings + Secret Manager / `.env` loader
+├── memory.py                # Persistent SQLite / Vertex AI Memory Bank + async consolidation
+├── observability.py         # Structured JSON logging (Cloud Logging) + OpenTelemetry tracing
+├── pii.py                   # Regex + optional Cloud DLP scrubbing for logs & memory
+├── plugins.py               # BasePlugin: prompt/tool guardrails + correlated intent/outcome logs
+├── prompts.py               # Dedicated persona/policy constitution & sub-agent instructions
+├── schemas.py               # Explicit Pydantic input/output schemas & Literal constraints
+├── sessions.py              # Persistent DatabaseSessionService (SQLite/Postgres) / Vertex AI
+├── tools/
+│   └── gaming_tools.py      # Typed ADK FunctionTools + HITL confirmation gates
+└── skills/
+    ├── battlefield-tracker/ # GameTools Network API client (BF6 default) + friends.json
+    └── rocket-league/       # RLStats API client, Matplotlib MMR charts, news & benchmarks
+evals/
+├── gaming_assistant.evalset.json  # ADK golden trajectory & guardrail evaluation suite
+└── test_config.json               # Pass thresholds (`tool_trajectory_avg_score`, `response_match_score`)
+infra/
+├── main.tf                  # Optional GCP Terraform (Artifact Registry, SA, Secret Manager, Cloud Run v2)
+├── variables.tf
+└── outputs.tf
+tests/                       # Hermetic pytest suite (tools, guardrails, PII, memory, FastAPI, eval schemas)
+ui/
+├── server.py                # FastAPI backend (`:9999`), `/api/chat`, `/healthz`, `/dev-ui`
+└── templates/index.html     # Gemini-style front-end
+```
+
+### Orchestration & Strategic Model / Thinking Routing
+
+1. **`gaming_assistant` (`root_agent` — `gemini-4-hydrogen`, `MEDIUM` thinking)**
+   - Routes user intent across specialist sub-agents, recalls prior sessions via `PreloadMemoryTool`, triggers non-blocking background memory consolidation (`asyncio.create_task` in `after_agent_callback`), and owns confirmation-gated admin tools.
+2. **`stats_tracker_agent` (`gemini-4-hydrogen`, `MEDIUM` thinking)**
+   - Handles low-latency Rocket League & Battlefield telemetry lookups, head-to-head comparisons, dark-mode Matplotlib MMR/match progression charts, and official Rocket League news scraping.
+3. **`coaching_pipeline_agent` (`SequentialAgent` — `MEDIUM` → Schema → `HIGH` thinking)**
+   - **`coaching_data_collector` (`gemini-4-hydrogen`, `MEDIUM` thinking):** Pulls coaching telemetry ratios and Google Search training packs/guides (`output_key="coaching_context"`).
+   - **`coaching_diagnostic_scorer` (`gemini-4-hydrogen`, `MEDIUM` thinking, `include_contents="none"`, `output_schema=CoachingDiagnostic`):** Produces a strict JSON diagnostic classification (`output_key="coaching_diagnostic"`).
+   - **`coaching_plan_writer` (`gemini-4-hydrogen`, `HIGH` thinking, `include_contents="none"`):** Synthesizes an actionable, prioritized esports coaching plan from the structured state without full chat history bloat.
+4. **Background Compaction Summarizer (`gemini-3.5-flash-lite`)**
+   - `EventsCompactionConfig` uses `gemini-3.5-flash-lite` for low-cost background history summarization, while Gemini 4 Hydrogen's built-in durable implicit context caching automatically discounts repeated prefixes by 95% (explicit `ContextCacheConfig` activates automatically if you override to a Gemini 3.x model).
+
+### AgentOps Hardening Highlights
+
+- **Tool Design & Guided Recovery:** All tools use descriptive `verb_object` names, Google-style `Args`/`Returns` docstrings, explicit Pydantic validation, structured error dicts with `recovery_hint`, and `ReflectAndRetryToolPlugin`.
+- **Context & Persistent Memory:** ADK `App` configures `EventsCompactionConfig` (`LlmEventSummarizer`), `ContextCacheConfig`, persistent `DatabaseSessionService` (SQLite locally, Cloud SQL Postgres or `VertexAiSessionService` in GCP), and async background memory consolidation (`SqliteMemoryService` / `VertexAiMemoryBankService`).
+- **Guardrails & HITL Hooks:** `AgentOpsGuardrailAndAuditPlugin` enforces `before_model_callback` prompt-injection/exfiltration blocking, `before_tool_callback` path-traversal/shell-metacharacter/SSRF allowlists, Gemini `SafetySetting`s, and `require_confirmation` Human-in-the-Loop gates on state-mutating tools (`update_friend_alias_registry`, `purge_battlefield_stats_cache`).
+- **Observability & PII Scrubbing:** Correlated `tool_intent` and `tool_outcome` structured JSON logs with latency, OpenTelemetry spans around every external API call (exportable to Cloud Trace), and automatic PII/secret redaction across logs and memory (regex locally, optional Cloud DLP `deidentify_content`).
+
+---
+
+## Available Capabilities
 
 ### 1. Rocket League Coach & Tracker (`rocket-league`)
-- **Native Friend & Identity Mappings:** Seamlessly recognizes nicknames without platform prompts:
-  - `me` / `Alex` -> `karmajuney` (Steam)
-  - `will` / `priesty` -> `itspriesty` (Steam)
-  - `erik` / `rumble` -> `tweenty7` (Steam)
-  - `david` -> `76561198053263580` (Steam ID64)
-  - `emilio` / `flux` -> `FluxRL` (Steam)
-- **Dynamic Season Detection:** Dynamically resolves the latest active season (e.g. Season 24 / API Season 38).
-- **Natural Language & Multi-Player Graphing:** Supports queries like *"graph out my rank in ranked 2s for the last 5 seasons"* or *"compare me and itspriesty on steam's ranks in 2s for the last 4 seasons"*.
-- **Rank & Percentile Diagnostics:** Reports MMR alongside global player base percentiles (e.g. Top 1.18%).
-- **Coaching Engine:** Evaluates shot accuracy %, defensive ratios (saves/win), and playmaker ratios (assists/win) against reference benchmarks.
-- **Web Grounding:** Searches for targeted custom training pack codes and curated YouTube tutorial guides.
-- **News Feed & Article Summaries:** Fetches the latest official news articles with cover thumbnails and scrapes full article texts.
+- **Friend Alias Mappings:** `me` / `alex`, `will` / `priesty`, `erik` / `rumble`, `david`, `emilio` / `flux` (plus HITL-gated `update_friend_alias_registry`).
+- **Dynamic Season Detection & Percentiles:** Resolves the latest active season, MMR, division, and global percentile.
+- **Multi-Player Progression Charts:** Generates inline dark-mode Matplotlib charts served over `/dev-ui`.
+- **Sequential Esports Coaching:** Diagnoses shot accuracy, saves/win, and assists/win against rank benchmarks and grounds recommendations in custom training packs.
+- **News & Patch Notes:** Lists latest official Rocket League news and scrapes full article details from `https://www.rocketleague.com`.
 
 ### 2. Battlefield Stat Tracker (`battlefield-tracker`)
-- **Powered by GameTools Network API:** Fully integrated with [GameTools Network API](https://api.gametools.network/docs#), an open, public, keyless REST API for Battlefield statistics. Defaults to **BF6**.
-- **Native Friend & Identity Mappings:**
-  - `me` / `Alex` / `karmajuney` -> `Karmajuney` (PC)
-  - `will` / `priesty` / `itspriesty` -> `pri3s7y` (PC)
-- **Multi-Game Franchise Support:**
-  - Supports `bf6` (default), `bf2042`, `bfv`, `bf1`, `bf4`, and `bf3`.
-  - If no game is specified in natural language, it automatically queries **BF6**.
-- **Dynamic Player Lookups:**
-  - Query any player across platforms by specifying username and platform (`pc`, `xbox`, `psn`).
-- **Comprehensive Telemetry:**
-  - **Combat Overview:** Kills, Deaths, K/D Ratio, Infantry K/D, Human Kill % (filters out bot lobbies), Damage, Damage/Min, KPM, Headshot %, Accuracy %, Win %, Matches, Playtime, Revives, Resupplies, and Vehicle Repairs.
-  - **Class & Kit Mastery (BF6):** Assault, Engineer, Support, and Recon performance breakdowns with high-res SVG class badges.
-  - **Top Weapons:** Highlights top weapons with kill counts, accuracy percentages, headshots, KPM, and WebP CDN images.
-  - **Top Vehicles:** Tracks top ground/air vehicles, vehicle kills, and destroyed counts.
+- **GameTools Network API:** Public, keyless REST API defaulting to **BF6** (also supports `bf2042`, `bfv`, `bf1`, `bf4`, `bf3`, `bfh`, `bf2`).
+- **Combat, Class, Weapon & Vehicle Telemetry:** K/D, Infantry K/D, Human Kill %, accuracy, top classes, top weapons, and top vehicles with local caching and HITL-gated cache purge.
 
 ---
 
 ## Environment Configuration
 
-Environment variables are standardized into a single unified `.env` file at the repository root. A `.env.example` template is provided:
+Copy `.env.example` to `.env` (`.env` is gitignored — never commit secrets):
 
 ```env
-# Google Gemini API Key for Agent Development Kit (ADK)
 GOOGLE_API_KEY=your_google_gemini_api_key_here
 GOOGLE_GENAI_USE_VERTEXAI=False
-
-# RLStats API Key for Rocket League statistics and leaderboards
 RLSTATS_API_KEY=your_rlstats_api_key_here
 ```
 
+Optional overrides (all disabled by default for Raspberry Pi):
+- `ADK_FAST_MODEL` / `ADK_PRO_MODEL` (default `gemini-4-hydrogen`), `ADK_SUMMARIZER_MODEL` (default `gemini-3.5-flash-lite`)
+- `ADK_FAST_THINKING_LEVEL` (default `MEDIUM`; supports `LOW`, `MEDIUM`, `HIGH`) / `ADK_DEEP_THINKING_LEVEL` (default `HIGH`)
+- `SESSION_SERVICE_URI` (default local SQLite `.adk/sessions.db`; supports `postgresql+asyncpg://...`)
+- `USE_SECRET_MANAGER=true`, `ENABLE_CLOUD_TRACE=true`, `ENABLE_CLOUD_LOGGING=true`, `ENABLE_CLOUD_DLP=true`
+
 ---
 
-## Custom Gemini-Style Front-End (`ui`)
+## Testing & Evaluations
 
-The repository includes a custom web UI styled like **gemini.google.com** running locally on port **`9999`**.
+```bash
+# Run unit, guardrail, PII, FastAPI, and ADK EvalSet schema tests (offline, zero API keys needed)
+make test
 
-- **FastAPI Backend:** [ui/server.py](file:///home/raspberrypi4/ADK/ui/server.py) loads the unified `gaming_assistant` host agent via `Runner` and serves chat interactions over `/api/chat`.
-- **Inline Charts & Media:** Mounts `/dev-ui` to statically serve generated Matplotlib PNG charts inline in chat history.
-- **Multi-Player Sessions:** Supports separate chat tab contexts while routing all queries through the unified host agent.
+# Run live ADK golden evaluations (requires GOOGLE_API_KEY)
+make eval
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) automatically runs `pytest`, Python compile checks, ADK EvalSet schema verification, and `terraform fmt`/`validate` on every push and pull request.
+
+---
+
+## Optional Google Cloud Production Deployment
+
+> **Note:** Not required for Raspberry Pi / homelab usage.
+
+For cloud deployments, optional SDKs live in `requirements-cloud.txt`, declarative Terraform lives in `infra/`, and a non-root container image is defined in `Dockerfile`:
+
+```bash
+# Optional: provision Artifact Registry, least-privilege SA, Secret Manager & Cloud Run v2
+cd infra && terraform init && terraform plan -var="project_id=<YOUR_PROJECT_ID>"
+
+# Optional: deploy directly to Vertex AI Agent Engine with Cloud Trace
+make deploy-agent-engine GCP_PROJECT=<YOUR_PROJECT_ID> GCP_REGION=us-central1
+
+# Optional: deploy to Cloud Run with Secret Manager mounts
+make deploy-cloud-run GCP_PROJECT=<YOUR_PROJECT_ID> GCP_REGION=us-central1
+```

@@ -341,8 +341,10 @@ def generate_graph(gamemode: str = "3v3", players: list[dict] = None, metric: st
     timestamp = int(time.time())
     filename = f"mmr_graph_{timestamp}.png"
 
-    # Save to UI static directories
+    # Save to repo-relative and Raspberry Pi UI static directories
+    repo_root = Path(__file__).resolve().parents[4]
     target_dirs = [
+        repo_root / "ui" / "static",
         Path("/home/raspberrypi4/ADK/ui/static"),
         Path("/home/raspberrypi4/ADK/ui/templates/static")
     ]
@@ -404,9 +406,9 @@ def main():
             seasons_str=args.seasons,
             limit_seasons=args.limit_seasons
         )
-        print(result)
+        sys.stdout.write(result + "\n")
     except Exception as e:
-        print(f"Error generating chart: {e}", file=sys.stderr)
+        sys.stderr.write(f"Error generating chart: {e}\n")
         sys.exit(1)
 
 if __name__ == "__main__":

@@ -244,9 +244,9 @@ def main():
     try:
         raw_data, source = fetch_gametools_data(c_game, endpoint, r_player, r_plat, refresh=args.refresh)
         parsed = parse_gametools_stats(raw_data, c_game, r_player, r_disp, r_plat, source=source)
-        print(json.dumps(parsed, indent=2))
+        sys.stdout.write(json.dumps(parsed, indent=2) + "\n")
     except Exception as e:
-        print(json.dumps({"error": str(e)}), file=sys.stderr)
+        sys.stderr.write(json.dumps({"error": str(e)}) + "\n")
         sys.exit(1)
 
 if __name__ == "__main__":

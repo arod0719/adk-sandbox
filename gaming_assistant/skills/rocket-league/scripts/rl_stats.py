@@ -309,7 +309,7 @@ def main():
         if args.action == "stats":
             data = fetch_player_data(r1_id, r1_plat)
             parsed = parse_season_stats(data, r1_plat, season=args.season, is_legacy=args.is_legacy)
-            print(json.dumps(parsed, indent=2))
+            sys.stdout.write(json.dumps(parsed, indent=2) + "\n")
 
         elif args.action == "compare":
             if not args.player2:
@@ -323,15 +323,15 @@ def main():
                 "player_1": p1,
                 "player_2": p2
             }
-            print(json.dumps(output, indent=2))
+            sys.stdout.write(json.dumps(output, indent=2) + "\n")
 
         elif args.action == "coaching":
             data = fetch_player_data(r1_id, r1_plat)
             coaching = get_coaching_payload(data, gamemode=args.gamemode, season=args.season, is_legacy=args.is_legacy)
-            print(json.dumps(coaching, indent=2))
+            sys.stdout.write(json.dumps(coaching, indent=2) + "\n")
 
     except Exception as e:
-        print(json.dumps({"error": str(e)}), file=sys.stderr)
+        sys.stderr.write(json.dumps({"error": str(e)}) + "\n")
         sys.exit(1)
 
 if __name__ == "__main__":

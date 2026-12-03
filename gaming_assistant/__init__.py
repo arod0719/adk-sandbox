@@ -1,4 +1,5 @@
-# my_gaming_assistant package
-from .agent import root_agent
+"""Gaming Assistant ADK package exposing `root_agent` and `app`."""
 
-__all__ = ["root_agent"]
+from .agent import app, root_agent
+
+__all__ = ["app", "root_agent"]

@@ -1,4 +1,10 @@
+# Core Raspberry Pi / homelab dependencies (lightweight, zero GCP SDK bloat)
 google-adk
+pydantic
+python-dotenv
+requests
+sqlalchemy[asyncio]
+aiosqlite
 curl_cffi
 beautifulsoup4
 matplotlib

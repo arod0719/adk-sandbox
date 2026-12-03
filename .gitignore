@@ -172,3 +172,10 @@ ui/static/
 ui/templates/static/
 *.png
 
+# Terraform local state & provider cache
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+
+
