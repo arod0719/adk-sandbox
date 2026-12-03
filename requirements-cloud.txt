@@ -1,0 +1,10 @@
+# Optional Google Cloud production & developer testing dependencies
+# NOT required on Raspberry Pi / homelab (the app automatically uses local fallbacks).
+-r requirements.txt
+google-cloud-secret-manager
+google-cloud-logging
+google-cloud-dlp
+opentelemetry-exporter-gcp-trace
+pytest
+pytest-asyncio
+httpx

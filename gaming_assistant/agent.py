@@ -1,70 +1,232 @@
-import os
-import pathlib
-from dotenv import load_dotenv
+"""Multi-agent Gaming Assistant ADK App & Coordinator definition.
 
-# Load unified environment configuration
-current_dir = pathlib.Path(__file__).parent.resolve()
-root_dir = current_dir.parent
-load_dotenv(root_dir / ".env")
-load_dotenv(current_dir / ".env")
-
-from google.adk.agents.llm_agent import Agent
-from google.adk.skills import load_skills_from_dir
-from google.adk.tools import skill_toolset
-from google.adk.tools.skill_toolset import SkillDiscoveryMode
-from google.adk.code_executors.unsafe_local_code_executor import UnsafeLocalCodeExecutor
-from google.adk.tools.google_search_agent_tool import create_google_search_agent, GoogleSearchAgentTool
-
-# Google Search grounding tool
-search_agent = create_google_search_agent(model="gemini-3.8-flash")
-google_search_tool = GoogleSearchAgentTool(agent=search_agent)
-
-# Discover and load skills from skills/ directory
-skills_dir = current_dir / "skills"
-skills = load_skills_from_dir(skills_dir)
-
-# Initialize SkillToolset with eager discovery and local script execution
-gaming_skill_toolset = skill_toolset.SkillToolset(
-    skills=skills,
-    additional_tools=[google_search_tool],
-    code_executor=UnsafeLocalCodeExecutor(),
-    discovery_mode=SkillDiscoveryMode.EAGER,
-)
-
-system_instruction = """
-You are the Gaming Assistant, an elite AI coach and tracker for Rocket League and Battlefield 6.
-You leverage your specialized skills in the `skills/` directory to track stats, evaluate player ranks, render progression charts, fetch news, and provide dynamic coaching advice.
-
-### AVAILABLE SKILLS:
-1. `rocket-league`:
-   - Use for querying Rocket League ranks, stats, season history, multi-player comparisons, MMR/matches charts, coaching advice, and game news.
-   - Built-in friend mappings:
-     * "me" / "Alex" -> Steam `karmajuney`
-     * "will" / "priesty" -> Steam `itspriesty`
-     * "erik" / "rumble" -> Steam `tweenty7`
-     * "david" -> Steam ID64 `76561198053263580`
-     * "emilio" / "flux" -> Steam `FluxRL`
-   - Supports natural language graphing (e.g. "graph my rank in ranked 2s for the last 5 seasons", "compare me and will in 2s for the last 4 seasons").
-   - Automatically determines the latest active season dynamically.
-   - When asked to plot or chart, always return the exact markdown image string `![MMR Chart](/dev-ui/...)` returned by `graph_ranks.py`.
-
-2. `battlefield-tracker`:
-   - Use for querying Battlefield series stats, combat performance, K/D ratio, weapon mastery, and class breakdowns powered by GameTools API (https://api.gametools.network/docs#). Defaults to BF6.
-   - Built-in friend mappings:
-     * "me" / "Alex" / "karmajuney" -> `Karmajuney` (PC)
-     * "will" / "priesty" / "itspriesty" -> `pri3s7y` (PC)
-   - Default player is `Karmajuney` (platform: `pc`).
-   - Supports querying any player if a username and platform are specified (default platform: `pc`).
-   - Supports querying across Battlefield titles: `bf6` (default), `bf2042`, `bfv`, `bf1`, `bf4`, and `bf3`. If no game is specified, default to `bf6`.
-
-### SEARCH GROUNDING:
-- Use the `google_search_agent` tool when you need online training pack codes, YouTube video guides, tactical articles, or game mechanics advice.
+Architecture:
+  - `root_agent` (Coordinator, fast model): Routes queries to specialist
+    sub-agents, preloads cross-session memory via `PreloadMemoryTool`, handles
+    Human-in-the-Loop confirmation-gated admin tools, and triggers async
+    background memory consolidation in `after_agent_callback`.
+  - `stats_tracker_agent` (Fast model): Low-latency deterministic Rocket League
+    & Battlefield telemetry, comparisons, Matplotlib charting, and official news.
+  - `coaching_pipeline_agent` (`SequentialAgent`):
+      1. `coaching_data_collector` (Fast model): Gathers telemetry + Google Search
+         training packs/guides -> `output_key="coaching_context"`.
+      2. `coaching_diagnostic_scorer` (Fast model, `include_contents="none"`,
+         `output_schema=CoachingDiagnostic`): Strict Pydantic classification ->
+         `output_key="coaching_diagnostic"`.
+      3. `coaching_plan_writer` (Pro model, `include_contents="none"`): High-
+         reasoning strategic coaching plan rendered cleanly in Markdown.
+  - `app` (`google.adk.apps.app.App`): Wires `EventsCompactionConfig`,
+    `ContextCacheConfig`, `AgentOpsGuardrailAndAuditPlugin`,
+    `ReflectAndRetryToolPlugin`, and `LoggingPlugin`.
 """
 
+from __future__ import annotations
+
+from google.adk.agents import Agent, SequentialAgent
+from google.adk.agents.context_cache_config import ContextCacheConfig
+from google.adk.apps.app import App, EventsCompactionConfig
+from google.adk.apps.llm_event_summarizer import LlmEventSummarizer
+from google.adk.models import Gemini
+from google.adk.plugins.logging_plugin import LoggingPlugin
+from google.adk.plugins.reflect_retry_tool_plugin import (
+    ReflectAndRetryToolPlugin,
+)
+from google.adk.tools import FunctionTool
+from google.adk.tools.google_search_agent_tool import (
+    GoogleSearchAgentTool,
+    create_google_search_agent,
+)
+from google.adk.tools.preload_memory_tool import PreloadMemoryTool
+from google.genai import types
+
+from .config import load_settings
+from .memory import schedule_async_memory_consolidation
+from .observability import configure_logging, configure_tracing
+from .plugins import AgentOpsGuardrailAndAuditPlugin
+from .prompts import (
+    COACHING_COLLECTOR_INSTRUCTION,
+    COACHING_DIAGNOSTIC_INSTRUCTION,
+    COACHING_PLAN_WRITER_INSTRUCTION,
+    COORDINATOR_INSTRUCTION,
+    STATS_TRACKER_INSTRUCTION,
+)
+from .schemas import CoachingDiagnostic
+from .tools import (
+    compare_battlefield_players,
+    compare_rocket_league_players,
+    fetch_rocket_league_article_details,
+    get_battlefield_player_stats,
+    get_rocket_league_coaching_metrics,
+    get_rocket_league_player_stats,
+    list_rocket_league_news,
+    needs_purge_confirmation,
+    plot_rocket_league_progression_chart,
+    purge_battlefield_stats_cache,
+    update_friend_alias_registry,
+)
+
+settings = load_settings()
+configure_logging(settings)
+configure_tracing(settings)
+
+SAFETY_SETTINGS = [
+    types.SafetySetting(
+        category=types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+        threshold=types.HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
+    ),
+    types.SafetySetting(
+        category=types.HarmCategory.HARM_CATEGORY_HARASSMENT,
+        threshold=types.HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
+    ),
+    types.SafetySetting(
+        category=types.HarmCategory.HARM_CATEGORY_HATE_SPEECH,
+        threshold=types.HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
+    ),
+]
+
+DEFAULT_GEN_CONFIG = types.GenerateContentConfig(
+    temperature=0.2,
+    safety_settings=SAFETY_SETTINGS,
+)
+
+STRATEGIC_GEN_CONFIG = types.GenerateContentConfig(
+    temperature=0.4,
+    safety_settings=SAFETY_SETTINGS,
+)
+
+# Google Search grounding agent (isolated as an AgentTool to avoid AFC conflicts).
+search_agent = create_google_search_agent(model=settings.fast_model)
+google_search_tool = GoogleSearchAgentTool(agent=search_agent)
+
+# Typed ADK FunctionTools for deterministic telemetry & charting.
+stats_tools = [
+    FunctionTool(get_rocket_league_player_stats),
+    FunctionTool(compare_rocket_league_players),
+    FunctionTool(plot_rocket_league_progression_chart),
+    FunctionTool(list_rocket_league_news),
+    FunctionTool(fetch_rocket_league_article_details),
+    FunctionTool(get_battlefield_player_stats),
+    FunctionTool(compare_battlefield_players),
+]
+
+# Human-in-the-Loop confirmation-gated administrative tools.
+update_friend_alias_tool = FunctionTool(
+    update_friend_alias_registry,
+    require_confirmation=True,
+)
+purge_cache_tool = FunctionTool(
+    purge_battlefield_stats_cache,
+    require_confirmation=needs_purge_confirmation,
+)
+
+# Specialist 1: Low-latency Stats, Comparisons, Charts & News (Flash tier).
+stats_tracker_agent = Agent(
+    name="stats_tracker_agent",
+    model=settings.fast_model,
+    description=(
+        "Retrieves live Rocket League and Battlefield player statistics, "
+        "head-to-head comparisons, Matplotlib MMR/matches charts, and official "
+        "game news."
+    ),
+    instruction=STATS_TRACKER_INSTRUCTION,
+    generate_content_config=DEFAULT_GEN_CONFIG,
+    tools=stats_tools,
+)
+
+# Specialist 2: 3-stage Sequential Coaching Pipeline (Flash -> Schema -> Pro).
+coaching_data_collector = Agent(
+    name="coaching_data_collector",
+    model=settings.fast_model,
+    description="Collects player coaching ratios and grounded training pack links.",
+    instruction=COACHING_COLLECTOR_INSTRUCTION,
+    generate_content_config=DEFAULT_GEN_CONFIG,
+    tools=[
+        FunctionTool(get_rocket_league_coaching_metrics),
+        FunctionTool(get_battlefield_player_stats),
+        google_search_tool,
+    ],
+    output_key="coaching_context",
+)
+
+coaching_diagnostic_scorer = Agent(
+    name="coaching_diagnostic_scorer",
+    model=settings.fast_model,
+    description="Classifies player ratios into a strict CoachingDiagnostic JSON schema.",
+    instruction=COACHING_DIAGNOSTIC_INSTRUCTION,
+    generate_content_config=DEFAULT_GEN_CONFIG,
+    include_contents="none",
+    output_schema=CoachingDiagnostic,
+    output_key="coaching_diagnostic",
+)
+
+coaching_plan_writer = Agent(
+    name="coaching_plan_writer",
+    model=settings.pro_model,
+    description="Synthesizes deep tactical coaching reports using the Pro model.",
+    instruction=COACHING_PLAN_WRITER_INSTRUCTION,
+    generate_content_config=STRATEGIC_GEN_CONFIG,
+    include_contents="none",
+)
+
+coaching_pipeline_agent = SequentialAgent(
+    name="coaching_pipeline_agent",
+    description=(
+        "Runs an end-to-end esports coaching workflow: gathers Rocket League "
+        "or Battlefield telemetry and web training packs, produces a structured"
+        " diagnostic classification, and writes an actionable Pro-model "
+        "coaching plan."
+    ),
+    sub_agents=[
+        coaching_data_collector,
+        coaching_diagnostic_scorer,
+        coaching_plan_writer,
+    ],
+)
+
+# Root Coordinator Agent (Flash router + HITL admin + async memory consolidation).
 root_agent = Agent(
-    model="gemini-3.8-flash",
     name="gaming_assistant",
-    description="A unified gaming coach and tracker for Rocket League and Battlefield 6 powered by ADK Skills.",
-    instruction=system_instruction,
-    tools=[gaming_skill_toolset],
+    model=settings.fast_model,
+    description=(
+        "Unified Gaming Assistant coordinator for Rocket League and "
+        "Battlefield 6+ telemetry, progression graphing, news, and esports "
+        "coaching."
+    ),
+    instruction=COORDINATOR_INSTRUCTION,
+    generate_content_config=DEFAULT_GEN_CONFIG,
+    sub_agents=[stats_tracker_agent, coaching_pipeline_agent],
+    tools=[
+        PreloadMemoryTool(),
+        update_friend_alias_tool,
+        purge_cache_tool,
+    ],
+    after_agent_callback=schedule_async_memory_consolidation,
+)
+
+# ADK App binding plugins, context compaction, and context caching.
+app = App(
+    name="gaming_assistant",
+    root_agent=root_agent,
+    plugins=[
+        AgentOpsGuardrailAndAuditPlugin(
+            use_cloud_dlp=settings.enable_cloud_dlp
+        ),
+        ReflectAndRetryToolPlugin(
+            max_retries=2,
+            throw_exception_if_retry_exceeded=False,
+        ),
+        LoggingPlugin(),
+    ],
+    events_compaction_config=EventsCompactionConfig(
+        compaction_interval=settings.compaction_interval,
+        overlap_size=settings.compaction_overlap,
+        token_threshold=settings.compaction_token_threshold,
+        event_retention_size=6,
+        summarizer=LlmEventSummarizer(llm=Gemini(model=settings.fast_model)),
+    ),
+    context_cache_config=ContextCacheConfig(
+        min_tokens=2048,
+        ttl_seconds=1800,
+        cache_intervals=10,
+    ),
 )

@@ -94,12 +94,12 @@ def main():
     args = parser.parse_args()
 
     if args.action == "list":
-        print(fetch_latest_news(count=args.count, offset=args.offset))
+        sys.stdout.write(fetch_latest_news(count=args.count, offset=args.offset) + "\n")
     elif args.action == "details":
         if not args.url:
-            print("Error: --url is required for action 'details'.", file=sys.stderr)
+            sys.stderr.write("Error: --url is required for action 'details'.\n")
             sys.exit(1)
-        print(get_news_article_details(args.url))
+        sys.stdout.write(get_news_article_details(args.url) + "\n")
 
 if __name__ == "__main__":
     main()
