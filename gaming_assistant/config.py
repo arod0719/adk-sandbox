@@ -118,6 +118,9 @@ class Settings:
   app_name: str
   fast_model: str
   pro_model: str
+  summarizer_model: str
+  fast_thinking_level: str
+  deep_thinking_level: str
   use_vertex_ai: bool
   gcp_project: Optional[str]
   gcp_location: str
@@ -156,11 +159,26 @@ def load_settings() -> Settings:
   agent_engine_id = os.getenv("VERTEX_AGENT_ENGINE_ID") or None
   default_memory_backend = "vertex_ai" if agent_engine_id else "sqlite"
 
+  valid_thinking_levels = {"LOW", "MEDIUM", "HIGH"}
+  fast_thinking = os.getenv("ADK_FAST_THINKING_LEVEL", "MEDIUM").strip().upper()
+  if fast_thinking not in valid_thinking_levels:
+    fast_thinking = "MEDIUM"
+  deep_thinking = os.getenv("ADK_DEEP_THINKING_LEVEL", "HIGH").strip().upper()
+  if deep_thinking not in valid_thinking_levels:
+    deep_thinking = "HIGH"
+
   return Settings(
       app_name="gaming_assistant",
-      # Preserve existing default Flash model while enabling strategic Pro routing.
-      fast_model=os.getenv("ADK_FAST_MODEL", "gemini-3.8-flash"),
-      pro_model=os.getenv("ADK_PRO_MODEL", "gemini-2.5-pro"),
+      # Gemini 4 Hydrogen across interactive agents (MEDIUM thinking for fast
+      # routing/stats, HIGH thinking for deep coaching) + Flash-Lite for cheap
+      # background event compaction summarization.
+      fast_model=os.getenv("ADK_FAST_MODEL", "gemini-4-hydrogen"),
+      pro_model=os.getenv("ADK_PRO_MODEL", "gemini-4-hydrogen"),
+      summarizer_model=os.getenv(
+          "ADK_SUMMARIZER_MODEL", "gemini-3.5-flash-lite"
+      ),
+      fast_thinking_level=fast_thinking,
+      deep_thinking_level=deep_thinking,
       use_vertex_ai=_parse_bool(os.getenv("GOOGLE_GENAI_USE_VERTEXAI"), False),
       gcp_project=os.getenv("GOOGLE_CLOUD_PROJECT") or None,
       gcp_location=os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"),

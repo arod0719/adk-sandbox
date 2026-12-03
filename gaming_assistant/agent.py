@@ -1,23 +1,26 @@
 """Multi-agent Gaming Assistant ADK App & Coordinator definition.
 
 Architecture:
-  - `root_agent` (Coordinator, fast model): Routes queries to specialist
-    sub-agents, preloads cross-session memory via `PreloadMemoryTool`, handles
-    Human-in-the-Loop confirmation-gated admin tools, and triggers async
-    background memory consolidation in `after_agent_callback`.
-  - `stats_tracker_agent` (Fast model): Low-latency deterministic Rocket League
-    & Battlefield telemetry, comparisons, Matplotlib charting, and official news.
+  - `root_agent` (Coordinator, `gemini-4-hydrogen` / `MEDIUM` thinking): Routes
+    queries to specialist sub-agents, preloads cross-session memory via
+    `PreloadMemoryTool`, handles Human-in-the-Loop confirmation-gated admin
+    tools, and triggers async background memory consolidation in
+    `after_agent_callback`.
+  - `stats_tracker_agent` (`gemini-4-hydrogen` / `MEDIUM` thinking): Low-latency
+    deterministic Rocket League & Battlefield telemetry, comparisons, Matplotlib
+    charting, and official news.
   - `coaching_pipeline_agent` (`SequentialAgent`):
-      1. `coaching_data_collector` (Fast model): Gathers telemetry + Google Search
-         training packs/guides -> `output_key="coaching_context"`.
-      2. `coaching_diagnostic_scorer` (Fast model, `include_contents="none"`,
+      1. `coaching_data_collector` (`MEDIUM` thinking): Gathers telemetry +
+         Google Search training packs/guides -> `output_key="coaching_context"`.
+      2. `coaching_diagnostic_scorer` (`MEDIUM` thinking, `include_contents="none"`,
          `output_schema=CoachingDiagnostic`): Strict Pydantic classification ->
          `output_key="coaching_diagnostic"`.
-      3. `coaching_plan_writer` (Pro model, `include_contents="none"`): High-
-         reasoning strategic coaching plan rendered cleanly in Markdown.
-  - `app` (`google.adk.apps.app.App`): Wires `EventsCompactionConfig`,
-    `ContextCacheConfig`, `AgentOpsGuardrailAndAuditPlugin`,
-    `ReflectAndRetryToolPlugin`, and `LoggingPlugin`.
+      3. `coaching_plan_writer` (`HIGH` thinking, `include_contents="none"`):
+         Deep strategic coaching plan rendered cleanly in Markdown.
+  - `app` (`google.adk.apps.app.App`): Wires `EventsCompactionConfig`
+    (`gemini-3.5-flash-lite` summarizer), implicit/explicit context caching,
+    `AgentOpsGuardrailAndAuditPlugin`, `ReflectAndRetryToolPlugin`, and
+    `LoggingPlugin`.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from google.adk.agents.context_cache_config import ContextCacheConfig
 from google.adk.apps.app import App, EventsCompactionConfig
 from google.adk.apps.llm_event_summarizer import LlmEventSummarizer
 from google.adk.models import Gemini
+from google.adk.planners import BuiltInPlanner
 from google.adk.plugins.logging_plugin import LoggingPlugin
 from google.adk.plugins.reflect_retry_tool_plugin import (
     ReflectAndRetryToolPlugin,
@@ -85,13 +89,25 @@ SAFETY_SETTINGS = [
 ]
 
 DEFAULT_GEN_CONFIG = types.GenerateContentConfig(
-    temperature=0.2,
     safety_settings=SAFETY_SETTINGS,
 )
 
 STRATEGIC_GEN_CONFIG = types.GenerateContentConfig(
-    temperature=0.4,
     safety_settings=SAFETY_SETTINGS,
+)
+
+# Strategic thinking-effort routing on Gemini 4 Hydrogen:
+# MEDIUM for snappy routing, telemetry lookups, and JSON scoring;
+# HIGH for deep tactical esports coaching plan synthesis.
+FAST_PLANNER = BuiltInPlanner(
+    thinking_config=types.ThinkingConfig(
+        thinking_level=settings.fast_thinking_level,
+    )
+)
+DEEP_PLANNER = BuiltInPlanner(
+    thinking_config=types.ThinkingConfig(
+        thinking_level=settings.deep_thinking_level,
+    )
 )
 
 # Google Search grounding agent (isolated as an AgentTool to avoid AFC conflicts).
@@ -119,7 +135,7 @@ purge_cache_tool = FunctionTool(
     require_confirmation=needs_purge_confirmation,
 )
 
-# Specialist 1: Low-latency Stats, Comparisons, Charts & News (Flash tier).
+# Specialist 1: Low-latency Stats, Comparisons, Charts & News (MEDIUM thinking).
 stats_tracker_agent = Agent(
     name="stats_tracker_agent",
     model=settings.fast_model,
@@ -130,16 +146,18 @@ stats_tracker_agent = Agent(
     ),
     instruction=STATS_TRACKER_INSTRUCTION,
     generate_content_config=DEFAULT_GEN_CONFIG,
+    planner=FAST_PLANNER,
     tools=stats_tools,
 )
 
-# Specialist 2: 3-stage Sequential Coaching Pipeline (Flash -> Schema -> Pro).
+# Specialist 2: 3-stage Sequential Coaching Pipeline (MEDIUM -> Schema -> HIGH).
 coaching_data_collector = Agent(
     name="coaching_data_collector",
     model=settings.fast_model,
     description="Collects player coaching ratios and grounded training pack links.",
     instruction=COACHING_COLLECTOR_INSTRUCTION,
     generate_content_config=DEFAULT_GEN_CONFIG,
+    planner=FAST_PLANNER,
     tools=[
         FunctionTool(get_rocket_league_coaching_metrics),
         FunctionTool(get_battlefield_player_stats),
@@ -154,6 +172,7 @@ coaching_diagnostic_scorer = Agent(
     description="Classifies player ratios into a strict CoachingDiagnostic JSON schema.",
     instruction=COACHING_DIAGNOSTIC_INSTRUCTION,
     generate_content_config=DEFAULT_GEN_CONFIG,
+    planner=FAST_PLANNER,
     include_contents="none",
     output_schema=CoachingDiagnostic,
     output_key="coaching_diagnostic",
@@ -162,9 +181,10 @@ coaching_diagnostic_scorer = Agent(
 coaching_plan_writer = Agent(
     name="coaching_plan_writer",
     model=settings.pro_model,
-    description="Synthesizes deep tactical coaching reports using the Pro model.",
+    description="Synthesizes deep tactical coaching reports using HIGH thinking.",
     instruction=COACHING_PLAN_WRITER_INSTRUCTION,
     generate_content_config=STRATEGIC_GEN_CONFIG,
+    planner=DEEP_PLANNER,
     include_contents="none",
 )
 
@@ -183,7 +203,7 @@ coaching_pipeline_agent = SequentialAgent(
     ],
 )
 
-# Root Coordinator Agent (Flash router + HITL admin + async memory consolidation).
+# Root Coordinator Agent (MEDIUM thinking router + HITL + async memory).
 root_agent = Agent(
     name="gaming_assistant",
     model=settings.fast_model,
@@ -194,6 +214,7 @@ root_agent = Agent(
     ),
     instruction=COORDINATOR_INSTRUCTION,
     generate_content_config=DEFAULT_GEN_CONFIG,
+    planner=FAST_PLANNER,
     sub_agents=[stats_tracker_agent, coaching_pipeline_agent],
     tools=[
         PreloadMemoryTool(),
@@ -203,7 +224,20 @@ root_agent = Agent(
     after_agent_callback=schedule_async_memory_consolidation,
 )
 
-# ADK App binding plugins, context compaction, and context caching.
+# Gemini 4 Hydrogen uses built-in durable implicit context caching (95% discount
+# at 4K+ tokens) and does not support explicit ContextCacheConfig API calls.
+# Enable explicit ContextCacheConfig automatically when using Gemini 3.x models.
+_explicit_context_cache = (
+    None
+    if "hydrogen" in settings.fast_model.lower()
+    else ContextCacheConfig(
+        min_tokens=2048,
+        ttl_seconds=1800,
+        cache_intervals=10,
+    )
+)
+
+# ADK App binding plugins, low-cost Flash-Lite compaction, and context caching.
 app = App(
     name="gaming_assistant",
     root_agent=root_agent,
@@ -222,11 +256,9 @@ app = App(
         overlap_size=settings.compaction_overlap,
         token_threshold=settings.compaction_token_threshold,
         event_retention_size=6,
-        summarizer=LlmEventSummarizer(llm=Gemini(model=settings.fast_model)),
+        summarizer=LlmEventSummarizer(
+            llm=Gemini(model=settings.summarizer_model)
+        ),
     ),
-    context_cache_config=ContextCacheConfig(
-        min_tokens=2048,
-        ttl_seconds=1800,
-        cache_intervals=10,
-    ),
+    context_cache_config=_explicit_context_cache,
 )

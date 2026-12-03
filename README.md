@@ -53,16 +53,18 @@ ui/
 └── templates/index.html     # Gemini-style front-end
 ```
 
-### Orchestration & Strategic Model Routing
+### Orchestration & Strategic Model / Thinking Routing
 
-1. **`gaming_assistant` (`root_agent`, Flash tier — `ADK_FAST_MODEL`)**
+1. **`gaming_assistant` (`root_agent` — `gemini-4-hydrogen`, `MEDIUM` thinking)**
    - Routes user intent across specialist sub-agents, recalls prior sessions via `PreloadMemoryTool`, triggers non-blocking background memory consolidation (`asyncio.create_task` in `after_agent_callback`), and owns confirmation-gated admin tools.
-2. **`stats_tracker_agent` (Flash tier)**
+2. **`stats_tracker_agent` (`gemini-4-hydrogen`, `MEDIUM` thinking)**
    - Handles low-latency Rocket League & Battlefield telemetry lookups, head-to-head comparisons, dark-mode Matplotlib MMR/match progression charts, and official Rocket League news scraping.
-3. **`coaching_pipeline_agent` (`SequentialAgent` — Flash → Schema → Pro)**
-   - **`coaching_data_collector` (Flash):** Pulls coaching telemetry ratios and Google Search training packs/guides (`output_key="coaching_context"`).
-   - **`coaching_diagnostic_scorer` (Flash, `include_contents="none"`, `output_schema=CoachingDiagnostic`):** Produces a strict JSON diagnostic classification (`output_key="coaching_diagnostic"`).
-   - **`coaching_plan_writer` (Pro tier — `ADK_PRO_MODEL`, `include_contents="none"`):** Synthesizes an actionable, prioritized esports coaching plan from the structured state without full chat history bloat.
+3. **`coaching_pipeline_agent` (`SequentialAgent` — `MEDIUM` → Schema → `HIGH` thinking)**
+   - **`coaching_data_collector` (`gemini-4-hydrogen`, `MEDIUM` thinking):** Pulls coaching telemetry ratios and Google Search training packs/guides (`output_key="coaching_context"`).
+   - **`coaching_diagnostic_scorer` (`gemini-4-hydrogen`, `MEDIUM` thinking, `include_contents="none"`, `output_schema=CoachingDiagnostic`):** Produces a strict JSON diagnostic classification (`output_key="coaching_diagnostic"`).
+   - **`coaching_plan_writer` (`gemini-4-hydrogen`, `HIGH` thinking, `include_contents="none"`):** Synthesizes an actionable, prioritized esports coaching plan from the structured state without full chat history bloat.
+4. **Background Compaction Summarizer (`gemini-3.5-flash-lite`)**
+   - `EventsCompactionConfig` uses `gemini-3.5-flash-lite` for low-cost background history summarization, while Gemini 4 Hydrogen's built-in durable implicit context caching automatically discounts repeated prefixes by 95% (explicit `ContextCacheConfig` activates automatically if you override to a Gemini 3.x model).
 
 ### AgentOps Hardening Highlights
 
@@ -99,7 +101,8 @@ RLSTATS_API_KEY=your_rlstats_api_key_here
 ```
 
 Optional overrides (all disabled by default for Raspberry Pi):
-- `ADK_FAST_MODEL` (default `gemini-3.8-flash`) / `ADK_PRO_MODEL` (default `gemini-2.5-pro`)
+- `ADK_FAST_MODEL` / `ADK_PRO_MODEL` (default `gemini-4-hydrogen`), `ADK_SUMMARIZER_MODEL` (default `gemini-3.5-flash-lite`)
+- `ADK_FAST_THINKING_LEVEL` (default `MEDIUM`; supports `LOW`, `MEDIUM`, `HIGH`) / `ADK_DEEP_THINKING_LEVEL` (default `HIGH`)
 - `SESSION_SERVICE_URI` (default local SQLite `.adk/sessions.db`; supports `postgresql+asyncpg://...`)
 - `USE_SECRET_MANAGER=true`, `ENABLE_CLOUD_TRACE=true`, `ENABLE_CLOUD_LOGGING=true`, `ENABLE_CLOUD_DLP=true`
 

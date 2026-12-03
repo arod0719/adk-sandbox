@@ -187,6 +187,9 @@ async def health_check():
       "app": settings.app_name,
       "fast_model": settings.fast_model,
       "pro_model": settings.pro_model,
+      "summarizer_model": settings.summarizer_model,
+      "fast_thinking_level": settings.fast_thinking_level,
+      "deep_thinking_level": settings.deep_thinking_level,
   }
 
 

@@ -33,14 +33,23 @@ def test_adk_app_wiring_multi_agent_routing_and_compaction():
   assert adk_app.root_agent is root_agent
   assert len(adk_app.plugins) == 3
   assert adk_app.events_compaction_config is not None
-  assert adk_app.context_cache_config is not None
+  # Gemini 4 Hydrogen uses built-in durable implicit caching (no explicit ContextCacheConfig).
+  assert adk_app.context_cache_config is None
+  assert (
+      adk_app.events_compaction_config.summarizer._llm.model
+      == "gemini-3.5-flash-lite"
+  )
 
   sub_names = {a.name for a in root_agent.sub_agents}
   assert sub_names == {"stats_tracker_agent", "coaching_pipeline_agent"}
   assert len(coaching_pipeline_agent.sub_agents) == 3
 
-  # Verify strategic Flash vs Pro model routing & isolated context windows.
-  assert stats_tracker_agent.model != coaching_plan_writer.model
+  # Verify strategic thinking-effort routing on Gemini 4 Hydrogen (MEDIUM vs HIGH)
+  # and isolated context windows on downstream coaching nodes.
+  assert stats_tracker_agent.model == "gemini-4-hydrogen"
+  assert coaching_plan_writer.model == "gemini-4-hydrogen"
+  assert stats_tracker_agent.planner.thinking_config.thinking_level == "MEDIUM"
+  assert coaching_plan_writer.planner.thinking_config.thinking_level == "HIGH"
   assert coaching_diagnostic_scorer.include_contents == "none"
   assert coaching_diagnostic_scorer.output_schema is not None
   assert coaching_plan_writer.include_contents == "none"

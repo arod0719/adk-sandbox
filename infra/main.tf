@@ -139,6 +139,18 @@ resource "google_cloud_run_v2_service" "gaming_assistant" {
         value = var.pro_model
       }
       env {
+        name  = "ADK_SUMMARIZER_MODEL"
+        value = var.summarizer_model
+      }
+      env {
+        name  = "ADK_FAST_THINKING_LEVEL"
+        value = "MEDIUM"
+      }
+      env {
+        name  = "ADK_DEEP_THINKING_LEVEL"
+        value = "HIGH"
+      }
+      env {
         name = "GOOGLE_API_KEY"
         value_source {
           secret_key_ref {
